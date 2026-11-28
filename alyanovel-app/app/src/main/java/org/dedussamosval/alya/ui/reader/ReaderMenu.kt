@@ -41,9 +41,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import org.dedussamosval.alya.data.MANGA_PAGER_H
 import org.dedussamosval.alya.data.MANGA_PAGER_V
 import org.dedussamosval.alya.data.MANGA_STRIP
@@ -112,6 +116,7 @@ fun ReaderMenuPanel(
     onFontSize: (Int) -> Unit,
     onLineSpacing: (Int) -> Unit,
     onMangaMode: (String) -> Unit,
+    onFastScrollbar: (Boolean) -> Unit,
     query: String,
     onQuery: (String) -> Unit,
     matchCount: Int,
@@ -138,8 +143,8 @@ fun ReaderMenuPanel(
                 IconButton(onClick = onClose) { Icon(Icons.Rounded.Close, contentDescription = "Закрыть") }
             }
             when {
-                isManga -> MangaModeContent(prefs.mangaMode, onMangaMode)
-                tab == 0 -> TextContent(prefs, onFontFamily, onFontSize, onLineSpacing)
+                isManga -> MangaModeContent(prefs.mangaMode, prefs.fastScrollbar, onMangaMode, onFastScrollbar)
+                tab == 0 -> TextContent(prefs, onFontFamily, onFontSize, onLineSpacing, onFastScrollbar)
                 else -> SearchContent(query, onQuery, matchCount, matchPos, loading, onStep)
             }
         }
@@ -147,7 +152,10 @@ fun ReaderMenuPanel(
 }
 
 @Composable
-private fun MangaModeContent(mode: String, onMode: (String) -> Unit) {
+private fun MangaModeContent(
+    mode: String, fastScrollbar: Boolean,
+    onMode: (String) -> Unit, onFastScrollbar: (Boolean) -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         PillToggle(
             options = MODE_LABELS,
@@ -163,6 +171,7 @@ private fun MangaModeContent(mode: String, onMode: (String) -> Unit) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (mode == MANGA_STRIP) ScrollbarToggle(fastScrollbar, onFastScrollbar)
     }
 }
 
@@ -172,6 +181,7 @@ private fun TextContent(
     onFontFamily: (String) -> Unit,
     onFontSize: (Int) -> Unit,
     onLineSpacing: (Int) -> Unit,
+    onFastScrollbar: (Boolean) -> Unit,
 ) {
     var size by remember(prefs.fontSize) { mutableFloatStateOf(prefs.fontSize.toFloat()) }
     var spacing by remember(prefs.lineSpacing) { mutableFloatStateOf(prefs.lineSpacing.toFloat()) }
@@ -206,6 +216,7 @@ private fun TextContent(
             valueRange = 120f..200f,
             steps = 7,
         )
+        ScrollbarToggle(prefs.fastScrollbar, onFastScrollbar)
     }
 }
 
@@ -257,5 +268,23 @@ private fun SearchContent(
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Следующее совпадение")
             }
         }
+    }
+}
+
+@Composable
+private fun ScrollbarToggle(checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)       // нажатие обрабатывает вся строка
+        Text(
+            "Ползунок быстрой прокрутки",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(start = 4.dp),
+        )
     }
 }

@@ -55,9 +55,11 @@ object ChapterFiles {
 
     private fun readManifest(zip: ZipFile): Manifest {
         val entry = zip.getEntry("manifest.json") ?: throw FormatException("Повреждённый файл: нет manifest.json")
-        val o = try {
-            MiniJson.parse(zip.getInputStream(entry).readBytes().toString(Charsets.UTF_8)).obj()
-        } catch (e: JsonException) {
+        return parseManifest(zip.getInputStream(entry).readBytes().toString(Charsets.UTF_8))
+    }
+
+    fun parseManifest(json: String): Manifest {
+        val o = try { MiniJson.parse(json).obj() } catch (e: JsonException) {
             throw FormatException("Повреждённый файл: ${e.message}")
         }
         val format = o.string("format")

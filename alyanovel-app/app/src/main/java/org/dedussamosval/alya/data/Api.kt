@@ -29,10 +29,15 @@ class Api(private val http: OkHttpClient, baseUrl: String) {
 
     val baseUrl: String = baseUrl.trimEnd('/')
 
+    fun failure(r: okhttp3.Response): ApiException {
+        val detail = if (r.code in 400..499) errorDetail(r) else null
+        return ApiException(detail ?: "Сервер ответил ${r.code}", r.code)
+    }
+
     private fun requestJson(request: Request): String {
         http.newCall(request).execute().use { r ->
             if (r.code == 401) throw UnauthorizedException()
-            if (!r.isSuccessful) throw ApiException(errorDetail(r) ?: "Сервер ответил ${r.code}", r.code)
+            if (!r.isSuccessful) throw failure(r)
             return r.body?.string() ?: throw ApiException("Пустой ответ сервера")
         }
     }
@@ -62,7 +67,7 @@ class Api(private val http: OkHttpClient, baseUrl: String) {
         val client = http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
         val req = Request.Builder().url("$baseUrl/api/chapters/$id/file").build()
         client.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw ApiException("Сервер ответил ${r.code}", r.code)
+            if (!r.isSuccessful) throw failure(r)
             val body = r.body ?: throw ApiException("Пустой ответ сервера")
             val total = body.contentLength()
             dest.outputStream().use { out ->
@@ -88,9 +93,19 @@ class Api(private val http: OkHttpClient, baseUrl: String) {
         }
     }
 
+    // Функция, специально для стрима тяжелых манг
+    fun chapterCall(id: Int): okhttp3.Call =
+        http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
+            .newCall(Request.Builder().url("$baseUrl/api/chapters/$id/file").build())
+
 
     fun notices(after: Int, limit: Int = 5): NoticeBatch =
         parseNotices(get("/api/notices?after=$after&limit=$limit"))
+
+    fun search(q: String, offset: Int = 0, volumes: Set<Int> = emptySet()): SearchPage {
+        val vols = if (volumes.isEmpty()) "" else "&volumes=" + volumes.sorted().joinToString(",")
+        return parseSearch(get("/api/search?q=${java.net.URLEncoder.encode(q, "UTF-8")}&offset=$offset$vols"))
+    }
 
     private fun parseObject(json: String): Map<String, Any?> = try {
         MiniJson.parse(json).obj()

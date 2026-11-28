@@ -1,6 +1,7 @@
 *.iml
 *.db
 .env
+*.backup
 .gradle/
 /alyanovel-app/local.properties
 /.idea/

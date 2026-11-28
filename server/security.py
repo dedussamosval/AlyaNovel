@@ -10,9 +10,12 @@ import os
 import time
 from collections import defaultdict, deque
 from urllib.parse import urlparse
+from dotenv import load_dotenv
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
+
+load_dotenv()
 
 ENABLED = os.environ.get("RATE_LIMIT", "1") != "0"          # RATE_LIMIT=0 — выключить (локальная отладка, тесты)
 HTTPS_ONLY = os.environ.get("HTTPS_ONLY", "0") == "1"
@@ -39,7 +42,7 @@ SECURITY_HEADERS = {
 if HTTPS_ONLY:
     SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
 
-NO_STORE_PREFIXES = ("/admin", )  # ответы с личными данными не кэшируем
+NO_STORE_PREFIXES = ("/admin", "/download")  # ответы с личными данными и apk не кэшируем
 
 
 class RateLimiter:

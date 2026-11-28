@@ -13,7 +13,8 @@ fun quoted(value: String) = "\"" + value.replace("\\", "\\\\").replace("\"", "\\
 val serverUrl = (project.findProperty("serverUrl") as String?) ?: "https://alyanovel.ru"
 val debugServerUrl = (project.findProperty("debugServerUrl") as String?) ?: serverUrl
 
-val appVersionName = "0.3.0"
+val appVersionName = "0.3.1"
+
 
 base {
     archivesName.set("alyanovel-v.$appVersionName")
@@ -28,11 +29,12 @@ android {
         minSdk = 26
         //noinspection EditedTargetSdkVersion
         targetSdk = 37
-        versionCode = 15
+        versionCode = 16
         versionName = appVersionName
         buildConfigField("String", "SERVER_URL", quoted(serverUrl))
     }
 
+    // Здесь не задан путь к .jks подписи - файл подписывается в IDE (Generate Signed APK)
     signingConfigs {
         create("release") {
             enableV1Signing = true

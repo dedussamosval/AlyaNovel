@@ -2,6 +2,8 @@ package org.dedussamosval.alya.ui.reader
 
 import android.widget.Toast
 import android.content.ClipData
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -67,6 +69,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -119,7 +123,10 @@ private val MANGA_PAGE_GAP = 6.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReaderScreen(chapterId: Int, onBack: () -> Unit, onOpenChapter: (Int) -> Unit) {
+fun ReaderScreen(
+    chapterId: Int, onBack: () -> Unit, onOpenChapter: (Int) -> Unit,
+    focusIndex: Int = -1, focusQuery: String = "",
+) {
     val vm = appViewModel(key = "reader$chapterId") { ReaderViewModel(it, chapterId) }
     val state by vm.state.collectAsState()
     val container = (LocalContext.current.applicationContext as App).container
@@ -147,6 +154,7 @@ fun ReaderScreen(chapterId: Int, onBack: () -> Unit, onOpenChapter: (Int) -> Uni
     var matchPos by rememberSaveable { mutableIntStateOf(0) }
 
     val focusManager = LocalFocusManager.current
+    val focusStems = remember(focusQuery) { searchStems(focusQuery) }
     var panelRect by remember { mutableStateOf(Rect.Zero) }
     var boxOffset by remember { mutableStateOf(Offset.Zero) }
 
@@ -262,7 +270,12 @@ fun ReaderScreen(chapterId: Int, onBack: () -> Unit, onOpenChapter: (Int) -> Uni
                 }
 
                 is ReaderState.Error -> Box(Modifier.padding(16.dp).align(Alignment.Center)) {
-                    EmptyState(title = "Не удалось открыть главу", subtitle = s.message, actionLabel = "Назад", onAction = onBack)
+                    EmptyState(
+                        title = "Не удалось открыть главу",
+                        subtitle = s.message,
+                        actionLabel = if (s.retryable) "Повторить" else "Назад",
+                        onAction = { if (s.retryable) vm.retry() else onBack() },
+                    )
                 }
 
                 is ReaderState.Ready -> ReaderContent(
@@ -283,8 +296,11 @@ fun ReaderScreen(chapterId: Int, onBack: () -> Unit, onOpenChapter: (Int) -> Uni
                     onParagraphLongPress = { bookmarkTarget = it},
                     pagerState = pagerState,
                     mangaMode = prefs.mangaMode,
+                    fastScrollbar = prefs.fastScrollbar,
                     searchQuery = q,
                     activeMatch = activeMatch,
+                    focusIndex = focusIndex,
+                    focusStems = focusStems,
                 )
             }
             AnimatedVisibility(
@@ -304,6 +320,7 @@ fun ReaderScreen(chapterId: Int, onBack: () -> Unit, onOpenChapter: (Int) -> Uni
                     onFontSize = vm::setFontSize,
                     onLineSpacing = vm::setLineSpacing,
                     onMangaMode = vm::setMangaMode,
+                    onFastScrollbar = vm::setFastScrollbar,
                     query = query,
                     onQuery = { query = it },
                     matchCount = matches.size,
@@ -434,8 +451,11 @@ private fun ReaderContent(
     onParagraphLongPress: (Int) -> Unit,
     pagerState: PagerState,
     mangaMode: String,
+    fastScrollbar: Boolean,
     searchQuery: String,
     activeMatch: Int,
+    focusIndex: Int,
+    focusStems: List<String>,
 ) {
     // Манга — лента страниц во всю ширину без полей; ранобэ — текст с полями и скруглёнными иллюстрациями
     val sidePadding = if (state.isManga) 0.dp else 20.dp
@@ -454,6 +474,12 @@ private fun ReaderContent(
 
     val haptic = LocalHapticFeedback.current
     val longPress by rememberUpdatedState(onParagraphLongPress)
+
+    // Вспышка найденного абзаца гаснет через пару секунд после того, как глава прокручена к нему
+    var focusActive by rememberSaveable(chapterId) { mutableStateOf(focusIndex >= 0) }
+    LaunchedEffect(chapterId, restored) {
+        if (focusActive && restored) { delay(2500); focusActive = false }
+    }
 
 
     LaunchedEffect(positionLoaded, savedPosition, state.items.size, state.done) {
@@ -530,10 +556,16 @@ private fun ReaderContent(
                     when (item) {
                         is ReaderItem.Paragraph -> {
                             val hl = MaterialTheme.colorScheme.primary.copy(alpha = if (index == activeMatch) 0.55f else 0.28f)
-                            val shown = remember(item.text, searchQuery, hl) {
-                                if (searchQuery.length >= 2) highlightMatches(item.text, searchQuery, hl)
-                                else AnnotatedString(item.text)
+                            val focused = index == focusIndex
+                            val shown = remember(item.text, searchQuery, hl, focused, focusStems) {
+                                when {
+                                    searchQuery.length >= 2 -> highlightMatches(item.text, searchQuery, hl)   // поиск внутри главы главнее
+                                    focused && focusStems.isNotEmpty() -> highlightStems(item.text, focusStems, hl)
+                                    else -> AnnotatedString(item.text)
+                                }
                             }
+                            val flash by animateFloatAsState(if (focused && focusActive) 0.22f else 0f, tween(600), label = "focusFlash")
+                            val flashColor = MaterialTheme.colorScheme.primary
                             Text(
                                 text = shown,
                                 style = MaterialTheme.typography.bodyLarge.copy(
@@ -543,6 +575,9 @@ private fun ReaderContent(
                                 ),
                                 modifier = Modifier
                                     .padding(horizontal = sidePadding)
+                                    .drawBehind {       // рисуем под текстом: разметка не "прыгает", когда вспышка гаснет
+                                        if (flash > 0f) drawRoundRect(flashColor.copy(alpha = flash), cornerRadius = CornerRadius(6.dp.toPx()))
+                                    }
                                     .pointerInput(index) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
@@ -644,13 +679,15 @@ private fun ReaderContent(
             }
 
             // Ползунок быстрой прокрутки у правого края: у манги — номер страницы, у ранобэ — проценты
-            FastScrollbar(
-                state = listState,
-                label = { index, total ->
-                    if (state.isManga) "${index.coerceIn(1, pages)} / $pages"   // индекс 0 — шапка
-                    else "${(index * 100f / (total - 1).coerceAtLeast(1)).roundToInt()}%"
-                },
-            )
+            if (fastScrollbar) {
+                FastScrollbar(
+                    state = listState,
+                    label = { index, total ->
+                        if (state.isManga) "${index.coerceIn(1, pages)} / $pages"   // индекс 0 — шапка
+                        else "${(index * 100f / (total - 1).coerceAtLeast(1)).roundToInt()}%"
+                    },
+                )
+                }
 
             fullImage?.let { FullImageDialog(it.file, it.caption) { fullImage = null } }
 

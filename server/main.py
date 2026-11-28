@@ -1,8 +1,8 @@
 import asyncio
 import os
 import re
-import secrets
 import sys
+import logging
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from contextlib import asynccontextmanager
@@ -11,14 +11,15 @@ from urllib.parse import quote
 from dotenv import load_dotenv
 load_dotenv()
 
+from http import HTTPStatus
 from sqlite3 import IntegrityError
-from pydantic import BaseModel, Field 
-from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException, Request,
-                     Response, UploadFile, WebSocket, WebSocketDisconnect)
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi import (Depends, FastAPI, File, Form, Header, Query, HTTPException, Request, UploadFile)
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.exception_handlers import http_exception_handler as DHEH   # default http exception handler
+from fastapi.exception_handlers import request_validation_exception_handler as DVEH   # default validation exception handler
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -27,7 +28,10 @@ from common import formats  # noqa: E402
 from server import db  # noqa: E402
 from server import images as imgmod  # noqa: E402
 from server import push  # noqa: E402
+from server import search  # noqa: E402
 from server import security # noqa: E402
+
+log = logging.getLogger("AlyaNovel")
 
 
 SECRET_KEY = os.environ.get("SECRET_KEY", "change-me")
@@ -43,6 +47,23 @@ NOTICE_VERSION_RE = re.compile(r"^\d+(\.\d+){0,3}(-[A-Za-z0-9.]+)?$")   # 0.2.14
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
+HTTP_DETAIL = {400: "Некорректный запрос", 403: "Вам запрещено переходить сюда", 404: "Не найдено", 405: "Метод не поддерживается",
+             413: "Размер запроса слишком велик", 429: "Слишком много запросов", 500: "Внутренняя ошибка сервера", 501: "Сервер не поддерживает данный функционал",
+            502: "Ошибка шлюза", 503: "Сервис временно недоступен", 504: "Время ожидания ответа шлюза истекло", 505: "Версия HTTP не поддерживается",}
+
+
+def is_api(request: Request) -> bool:
+    return request.url.path.startswith("/api/")
+
+def api_detail(exc: StarletteHTTPException) -> str:
+    detail = exc.detail if isinstance(exc.detail, str) else ""
+    try:
+        phrase = HTTPStatus(exc.status_code).phrase
+    except ValueError:
+        phrase = ""
+    if not detail or detail == phrase:
+        detail = HTTP_DETAIL.get(exc.status_code, "Ошибка запроса")
+    return detail
 
 def read_app_version() -> str | None:
     if APK_DIR is None:
@@ -81,18 +102,31 @@ async def publish_scheduler():
                     await push.notify_new_chapter(chapter_id=r["id"], kind=r["kind"], volume=r["volume"],
                                                   number=r["number"], title=r["title"], created=r["created"],
                                                   chapter_type=r["type"])
+                    log.info("Отложенная глава #%s опубликована", r["id"])
         except Exception as e:
-            print("scheduler error:", e)
+            log.exception("scheduler error: %s", e)
         await asyncio.sleep(30)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not SECRET_KEY or SECRET_KEY == "change-me":
+        raise RuntimeError("Задайте SECRET_KEY в переменных окружения. "
+                            "Получить ключ: python -c \"import secrets; print(secrets.token_hex(32))\"")
     db.init()
+    with db.conn() as c:
+        if search.ensure(c):
+            n, chars = search.reindex_all(c, db.chapter_file_path)
+            log.info(f"FTS5 Search Engine - индексировано {n} глав, {chars} символов")
+        search.prune(c)
     tasks = [asyncio.create_task(publish_scheduler())]
+    log.info("DENZA FARADENZA, SERVER WORKAET")   # просто забейте и не смотрите сюда
     yield
     for task in tasks:
         task.cancel()
+
+    await asyncio.gather(*tasks, return_exceptions=True)
+    log.info("SERVER OFF")
 
 
 app = FastAPI(title="AlyaNovel", lifespan=lifespan)
@@ -132,10 +166,21 @@ def chapter_file(chapter_id: int):
     except ValueError:
         raise HTTPException(404)
     if not os.path.exists(full):
+        log.error("Файл главы #%s отсутствует на диске: %s", chapter_id, full)
         raise HTTPException(404, "Файл главы не найден на диске")
     code = formats.chapter_code(row["kind"], row["volume"], row["type"], row["number"])  # R01-P, R01-C03, R01-A02…
-    return FileResponse(full, media_type="application/octet-stream", filename=f"{code}.{row['fmt']}")
+    return FileResponse(full, media_type="application/octet-stream", filename=f"{code}.{row['fmt']}", headers={"X-Accel-Buffering": "no"})
 
+@app.get("/api/search")
+def api_search(q: str = Query("", max_length=100),
+               offset: int = Query(0, ge=0, le=2000),
+               volumes: str = Query("", max_length=200)):
+    limit = 30
+    # «1,3» -> [1, 3]; мусор молча отбрасывается, не больше 50 томов
+    vols = [int(v) for v in volumes.split(",") if v.strip().isdecimal() and len(v.strip()) <= 6][:50]
+    with db.conn() as c:
+        items = search.search(c, q, limit + 1, offset, vols)
+    return {"items": items[:limit], "next": offset + limit if len(items) > limit else 0}
 
 @app.get("/api/app-version")
 def app_version():
@@ -181,11 +226,14 @@ def login_page(request: Request):
 
 @app.post("/admin/login")
 def login(request: Request, login: str = Form(), password: str = Form()):
+    ip = security.client_ip(request)
     with db.conn() as c:
         row = c.execute("SELECT pwhash FROM admins WHERE login=?", (login,)).fetchone()
     if not row or not db.check_pw(password, row["pwhash"]):
+        log.warning("Неудачный вход в админку: login=%r ip=%s", login[:64], ip)
         return templates.TemplateResponse(request, "login.html", {"error": "Неверный логин или пароль"}, 401)
     request.session["admin"] = login
+    log.info("Вход в админку: login=%r ip=%s", login, ip)
     return RedirectResponse("/admin", 303)
 
 
@@ -279,6 +327,8 @@ def admin_settings_update(request: Request, current_password: str = Form(), new_
                 "UPDATE admins SET login=?, pwhash=? WHERE id=?",
                 (updated_login, updated_hash, admin["id"]),
             )
+            log.info("Админ %r изменил настройки (логин → %r, пароль изменён: %s)",
+             current_login, updated_login, bool(new_password))
         except IntegrityError:
             return templates.TemplateResponse(
                 request, "settings.html",
@@ -295,6 +345,7 @@ def admin_settings_update(request: Request, current_password: str = Form(), new_
 def volume_create(kind: str = Form(), number: int = Form(), title: str = Form("")):
     with db.conn() as c:
         c.execute("INSERT OR IGNORE INTO volumes(kind, number, title) VALUES(?,?,?)", (kind, number, title))
+        log.info("Том создан: %s №%s", kind, number)
     return RedirectResponse("/admin", 303)
 
 
@@ -302,8 +353,12 @@ def volume_create(kind: str = Form(), number: int = Form(), title: str = Form(""
 def volume_delete(vid: int):
     with db.conn() as c:
         paths = [r["path"] for r in c.execute("SELECT path FROM chapters WHERE volume_id=?", (vid,))]
+        ids = [r["id"] for r in c.execute("SELECT id FROM chapters WHERE volume_id=?", (vid,))]
         c.execute("DELETE FROM volumes WHERE id=?", (vid,))
+        for i in ids:
+            search.remove(c, i)
     db.delete_chapter_files(paths)
+    log.info("Том #%s удалён, глав удалено: %d", vid, len(ids))
     return RedirectResponse("/admin?msg=Том+удалён", 303)
 
 
@@ -332,6 +387,7 @@ async def chapter_create(volume_id: int = Form(), number: str = Form(""), chapte
                                      direction=direction, chapter_type=chapter_type)
             fmt = "mpx"
     except formats.FormatError as e:
+        log.warning("Ошибка формата главы: %s", e)
         return RedirectResponse(f"/admin?msg={quote(str(e)[:300])}", 303)
     new_path = db.write_chapter_file(blob, fmt, type=chapter_type, volume=vol["number"], chapter=number)
     with db.conn() as c:
@@ -351,6 +407,13 @@ async def chapter_create(volume_id: int = Form(), number: str = Form(""), chapte
              1 if quiet else 0))
         saved = c.execute("SELECT id, created FROM chapters WHERE volume_id=? AND type=? AND number=?",
                           (volume_id, chapter_type, number)).fetchone()
+        if fmt == "mtx":
+            chars = search.reindex(c, saved["id"], blob)
+            log.info(f"FTS5 Search Engine - индексировано {chars} символов")
+
+        log.info("Глава сохранена: том %s, тип=%s, №%s, fmt=%s, %d байт, отложена=%s",
+         vol["number"], chapter_type, number, fmt, len(blob), bool(ts))
+        
     if old and old["path"] != new_path:  # главу заменили — старый файл больше не нужен
         db.delete_chapter_files([old["path"]])
     elif push.enabled() and not ts and not quiet:  # новая глава, без отложенной публикации — мгновенное уведомление всем подписанным устройствам (в фоне), если не задан параметр тихой публикации
@@ -365,8 +428,10 @@ def chapter_delete(cid: int):
     with db.conn() as c:
         row = c.execute("SELECT path FROM chapters WHERE id=?", (cid,)).fetchone()
         c.execute("DELETE FROM chapters WHERE id=?", (cid,))
+        search.remove(c, cid)
     if row:
         db.delete_chapter_files([row["path"]])
+    log.info("Глава #%s удалена", cid)
     return RedirectResponse("/admin?msg=Глава+удалена", 303)
 
 @app.post("/admin/chapters/{cid}/publish-now", dependencies=[Depends(need_admin)])
@@ -400,11 +465,14 @@ async def notice_send(kind: str = Form(), version: str = Form(""), title: str = 
         nid = c.execute("INSERT INTO notices(kind, version, title, body, created) VALUES(?,?,?,?,?)",
                         (kind, version, title, body, db.now())).lastrowid
     if not push.enabled():
+        log.warning("Push для объявления #%s не отправлен", nid)
         return back("Сохранено. Push отключён (нет FCM_SERVICE_ACCOUNT) — увидят при запуске приложения")
     if await push.notify_notice(notice_id=nid, kind=kind, version=version, title=title, body=body):
         with db.conn() as c:
             c.execute("UPDATE notices SET push_ok=1 WHERE id=?", (nid,))
+            log.info("Уведомление #%s (%s) сохранено", nid, kind)
         return back("Уведомление отправлено")
+    log.warning("Push для объявления #%s не отправлен", nid)
     return back("Сохранено, но push не ушёл (см. лог сервера). Увидят при запуске приложения")
 
 
@@ -467,11 +535,25 @@ def privacy(request: Request):
 
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    if is_api(request):   # приложению — всегда JSON, а не HTML-страница
+        return JSONResponse({"detail": api_detail(exc)}, status_code=exc.status_code,
+                            headers=getattr(exc, "headers", None))
     if exc.status_code == 404:
-        return templates.TemplateResponse(
-            request=request,
-            name="notfound.html",
-            # context={"request": request},
-            status_code=404,
-        )
+        return templates.TemplateResponse(request=request, name="notfound.html", status_code=404)
     return await DHEH(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_handler(request: Request, exc: RequestValidationError):
+    if is_api(request):   # 422 со списком ошибок приложению ни к чему
+        return JSONResponse({"detail": "Некорректные параметры запроса"}, status_code=422)
+    return await DVEH(request, exc)
+
+
+@app.exception_handler(Exception)
+async def unhandled_handler(request: Request, exc: Exception):
+    log.error("Необработанная ошибка: %s %s -> %s", request.method, request.url.path, type(exc).__name__)
+    # трассировку всё равно напишет uvicorn: Starlette после ответа пробрасывает исключение дальше
+    if is_api(request):
+        return JSONResponse({"detail": "Внутренняя ошибка сервера"}, status_code=500)
+    return HTMLResponse("<h1>Ошибка сервера</h1><p>Попробуйте позже.</p>", status_code=500)

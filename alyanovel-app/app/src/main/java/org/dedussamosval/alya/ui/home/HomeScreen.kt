@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -39,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
@@ -56,7 +59,12 @@ import org.dedussamosval.alya.ui.components.SiteCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(listState: LazyListState, onOpenChapter: (Int) -> Unit, snackbar: SnackbarHostState) {
+fun HomeScreen(
+    listState: LazyListState,
+    onOpenChapter: (Int) -> Unit,
+    onOpenSearch: () -> Unit,
+    snackbar: SnackbarHostState,
+) {
     val vm = appViewModel { HomeViewModel(it) }
     val ui by vm.ui.collectAsState()
 
@@ -83,8 +91,29 @@ fun HomeScreen(listState: LazyListState, onOpenChapter: (Int) -> Unit, snackbar:
             item(key = "hero") {
                 Hero(
                     title = "AlyaNovel",
-                    subtitle = "Читайте новеллу и мангу: тома и главы, офлайн-чтение и чат читателей",
+                    subtitle = "Читайте новеллу и мангу \"Аля иногда кокетничает со мной по-русски\": тома и главы, офлайн-чтение",
                 )
+            }
+            item(key = "search") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)               // ripple по скруглённой форме
+                        .clickable(role = Role.Button, onClick = onOpenSearch)
+                        .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Поиск по всем главам (только ранобэ)",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,                       // подпись уже есть в тексте строки
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
             item(key = "toggle") {
                 PillToggle(
@@ -217,7 +246,7 @@ private fun VolumeCard(
                         "Дополнительные главы",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 2.dp),
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp),
                     )
                 }
 

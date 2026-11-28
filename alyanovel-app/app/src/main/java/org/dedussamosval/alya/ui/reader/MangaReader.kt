@@ -37,7 +37,7 @@ fun MangaPager(
     vertical: Boolean,
     prev: Int?, next: Int?, onOpenChapter: (Int) -> Unit,
 ) {
-    val pages = (state.items.size - 1).coerceAtLeast(1)
+    val pages = (state.total ?: (state.items.size - 1)).coerceAtLeast(1)
     val scope = rememberCoroutineScope()
     var showJump by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()) {
@@ -56,7 +56,9 @@ fun MangaPager(
                     }
                 }
                 is ReaderItem.Picture -> ZoomablePage(item)
-                null -> Column(   // index == items.size: футер
+                null -> if (!state.done) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                } else Column(   // index == items.size: футер
                     Modifier.fillMaxSize().padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 ) {

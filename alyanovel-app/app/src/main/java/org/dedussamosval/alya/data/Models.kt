@@ -71,6 +71,13 @@ data class LatestChapter(
 data class Notice(val id: Int, val kind: String, val version: String, val title: String, val body: String, val created: Long)
 data class NoticeBatch(val top: Int, val url: String, val items: List<Notice>)
 
+data class SearchHit(
+    val chapterId: Int, val volume: Int, val type: String, val number: Int,
+    val title: String, val index: Int, val snippet: String,
+) { val label: String get() = chapterLabel(type, number) }
+
+data class SearchPage(val items: List<SearchHit>, val next: Int)   // next == 0 — больше нет
+
 fun parseVolumes(kind: String, json: String): List<Volume> =
     MiniJson.parse(json).arr().map { v ->
         val o = v.obj()
@@ -115,6 +122,18 @@ fun parseNotices(json: String): NoticeBatch {
             val n = it.obj()
             Notice(n.int("id"), n.string("kind"), n.string("version"), n.string("title"), n.string("body"), n.long("created"))
         },
+    )
+}
+
+fun parseSearch(json: String): SearchPage {
+    val o = MiniJson.parse(json).obj()
+    return SearchPage(
+        items = o.list("items").map {
+            val h = it.obj()
+            SearchHit(h.int("chapter_id"), h.int("volume"), h.string("type", TYPE_CHAPTER), h.int("number"),
+                h.string("title"), h.int("index"), h.string("snippet"))
+        },
+        next = o.int("next"),
     )
 }
 

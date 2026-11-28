@@ -38,6 +38,7 @@ object Keys {
     val SAVE_OFFLINE = booleanPreferencesKey("save_offline")
     val WIFI_ONLY = booleanPreferencesKey("wifi_only")
     val MANGA_MODE = stringPreferencesKey("manga_mode")
+    val FAST_SCROLLBAR = booleanPreferencesKey("fast_scrollbar")
     val THEME = stringPreferencesKey("theme")          // "system" | "light" | "dark"
     val FONT_SIZE = intPreferencesKey("font_size")     // sp, размер текста в читалке
     val FONT_FAMILY = stringPreferencesKey("font_family") // "sans" | "serif" | "mono"
@@ -53,6 +54,7 @@ data class Prefs(
     val saveOffline: Boolean = true,
     val wifiOnly: Boolean = false,
     val mangaMode: String = MANGA_STRIP,
+    val fastScrollbar: Boolean = true,
     val theme: String = "system",
     val fontSize: Int = 17,
     val fontFamily: String = "sans",
@@ -79,6 +81,7 @@ class SettingsStore(private val context: Context) {
                 saveOffline = p[Keys.SAVE_OFFLINE] ?: false,
                 wifiOnly = p[Keys.WIFI_ONLY] ?: false,
                 mangaMode = p[Keys.MANGA_MODE] ?: MANGA_STRIP,
+                fastScrollbar = p[Keys.FAST_SCROLLBAR] ?: true,
                 theme = p[Keys.THEME] ?: "system",
                 fontSize = p[Keys.FONT_SIZE] ?: 17,
                 fontFamily = p[Keys.FONT_FAMILY] ?: "sans",

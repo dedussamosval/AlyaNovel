@@ -31,6 +31,8 @@ private const val WORK_NAME = "new_chapters"
 private const val CHANNEL_UPDATES = "updates"
 private const val CHANNEL_IMPORTANT = "important"
 
+const val EXTRA_CHAPTER_ID = "chapter_id"
+
 object Notifications {
 
     fun createChannels(context: Context) {
@@ -60,11 +62,18 @@ object Notifications {
     }
 
     @SuppressLint("MissingPermission")
-    private fun post(context: Context, id: Int, title: String, text: String, channel: String = CHANNEL_CHAPTERS) {
+    private fun post(
+        context: Context, id: Int, title: String, text: String,
+        channel: String = CHANNEL_CHAPTERS, chapterId: Int? = null,
+    ) {
         if (!canPost(context)) return
+        val intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        if (chapterId != null) intent.putExtra(EXTRA_CHAPTER_ID, chapterId)
         val open = PendingIntent.getActivity(
-            context, 0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            context,
+            id, // у каждого уведомления свой requestCode, иначе extras перезаписываются у всех сразу
+            intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val n = NotificationCompat.Builder(context, channel)
@@ -78,16 +87,19 @@ object Notifications {
         NotificationManagerCompat.from(context).notify(id, n)
     }
 
-    /** Сводка из фоновой проверки: одно уведомление «последняя глава и ещё N». */
     fun newChapters(context: Context, items: List<LatestChapter>) {
         if (items.isEmpty()) return
-        post(context, 1001, "Новая глава", describe(items.last()) + if (items.size > 1) " и ещё ${items.size - 1}" else "")
+        val last = items.last()
+        post(
+            context, 1001, "Новая глава",
+            describe(last) + if (items.size > 1) " и ещё ${items.size - 1}" else "",
+            chapterId = last.id,
+        )
     }
 
-    /** Мгновенное уведомление (push): по одному на главу, поэтому несколько подряд не затирают друг друга. */
     fun newChapter(context: Context, item: LatestChapter) {
         val text = describe(item) + if (item.title.isNotBlank()) " · ${item.title}" else ""
-        post(context, 2000 + item.id, "Новая глава", text)
+        post(context, 2000 + item.id, "Новая глава", text, chapterId = item.id)
     }
 
     fun notice(context: Context, id: Int, kind: String, version: String, title: String, body: String) {

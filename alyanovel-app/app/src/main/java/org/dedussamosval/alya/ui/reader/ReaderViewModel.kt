@@ -17,7 +17,8 @@ import org.dedussamosval.alya.data.Bookmark
 import org.dedussamosval.alya.data.Chapter
 import org.dedussamosval.alya.data.Keys
 import org.dedussamosval.alya.data.ReaderPosition
-import org.dedussamosval.alya.data.WifiOnlyException
+import org.dedussamosval.alya.data.isRetryable
+import org.dedussamosval.alya.data.userMessage
 import org.dedussamosval.alya.formats.ChapterFiles
 import org.dedussamosval.alya.formats.FormatException
 import org.dedussamosval.alya.formats.Manifest
@@ -43,16 +44,21 @@ sealed interface ReaderItem {
 
 sealed interface ReaderState {
     data class Loading(val progress: Float? = null) : ReaderState
-    data class Error(val message: String) : ReaderState
+    data class Error(val message: String, val retryable: Boolean = false) : ReaderState
 
     /** [done] = false, пока дочитываются остальные части текста — начало главы уже можно читать. */
-    data class Ready(val items: List<ReaderItem>, val isManga: Boolean, val done: Boolean) : ReaderState
+    data class Ready(val items: List<ReaderItem>, val isManga: Boolean, val done: Boolean,
+                     val total: Int? = null) : ReaderState      // total — число страниц из манифеста
 }
 
 class ReaderViewModel(private val c: AppContainer, private val chapterId: Int) : ViewModel() {
 
     private val _state = MutableStateFlow<ReaderState>(ReaderState.Loading())
     val state: StateFlow<ReaderState> = _state
+
+    private val dateFormat = DateTimeFormatter
+        .ofPattern("d MMMM yyyy, HH:mm", Locale.forLanguageTag("ru"))
+        .withZone(ZoneId.systemDefault())   // перевод в часовой пояс телефона
 
     val chapter: Chapter? = c.catalog.findChapter(chapterId)
     val neighbors: Pair<Chapter?, Chapter?> = chapter?.let { c.catalog.neighbors(it) } ?: (null to null)
@@ -62,13 +68,10 @@ class ReaderViewModel(private val c: AppContainer, private val chapterId: Int) :
 
     private var deleteOnClose = false
 
+
     init {
         load()
     }
-
-    private val dateFormat = DateTimeFormatter
-        .ofPattern("d MMMM yyyy, HH:mm", Locale.forLanguageTag("ru"))
-        .withZone(ZoneId.systemDefault())   // перевод в часовой пояс телефона
 
     private fun headerOf(ch: Chapter) = ReaderItem.Header(
         label = ch.label,
@@ -86,23 +89,24 @@ class ReaderViewModel(private val c: AppContainer, private val chapterId: Int) :
             try {
                 val prefs = c.settings.flow.first()
                 deleteOnClose = !prefs.saveOffline && !c.chapters.isDownloaded(ch)
-                val file = c.chapters.ensure(ch) { p -> _state.value = ReaderState.Loading(p) }
+                val file = if (ch.fmt == "mpx" && !c.chapters.isDownloaded(ch)) streamManga(ch)
+                            else c.chapters.ensure(ch) { p -> _state.value = ReaderState.Loading(p) }
                 c.settings.markRead(ch.id)
                 withContext(Dispatchers.IO) {
                     if (ch.fmt == "mtx") loadText(ch, file) else loadPages(ch, file)
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: WifiOnlyException) {
-                _state.value = ReaderState.Error("Включён режим «только по Wi-Fi». Подключитесь к Wi-Fi или отключите режим в настройках.")
-            } catch (e: FormatException) {
-                _state.value = ReaderState.Error(e.message ?: "Не удалось открыть файл главы")
-            } catch (e: IOException) {
-                _state.value = ReaderState.Error("Нет соединения с сервером")
             } catch (e: Exception) {
-                _state.value = ReaderState.Error("Не удалось открыть главу")
+                android.util.Log.e("Reader", "load failed", e)
+                _state.value = ReaderState.Error(e.userMessage(), e.isRetryable())
             }
         }
+    }
+
+    fun retry() {
+        _state.value = ReaderState.Loading()
+        load()
     }
 
     /** Ранобэ: первая часть текста показывается сразу, остальные дорисовываются по мере чтения. */
@@ -144,6 +148,24 @@ class ReaderViewModel(private val c: AppContainer, private val chapterId: Int) :
         val pages = ChapterFiles.extractMpxPages(file, manifest, c.files.pagesDirFor(ch))
         val items = listOf<ReaderItem>(headerOf(ch)) + pages.map{ ReaderItem.Picture(it, aspectOf(it), "") }
         _state.value = ReaderState.Ready(items, isManga = true, done = true)
+    }
+
+    /** Манга: грузим архив и параллельно читаем манифест и первую страницу */
+    private suspend fun streamManga(ch: Chapter): File {
+        val items = ArrayList<ReaderItem>().apply { add(headerOf(ch)) }
+        var total: Int? = null
+        var manifestSeen = false
+        return c.chapters.ensureStreaming(
+            ch, c.files.pagesDirFor(ch),
+            onManifest = { total = it.pages.size; manifestSeen = true },
+            onPage = { f ->
+                if (manifestSeen) {     // страница раньше манифеста — не показываем, подхватит итоговый loadPages
+                    items += ReaderItem.Picture(f, aspectOf(f), "")
+                    _state.value = ReaderState.Ready(items.toList(), isManga = true, done = false, total = total)
+                }
+            },
+            onProgress = { p -> if (items.size == 1) _state.value = ReaderState.Loading(p) },
+        )
     }
 
     private fun aspectOf(f: File): Float {
@@ -205,6 +227,10 @@ class ReaderViewModel(private val c: AppContainer, private val chapterId: Int) :
 
     fun setLineSpacing(v: Int) {
         viewModelScope.launch { c.settings.set(Keys.LINE_SPACING, v) }
+    }
+
+    fun setFastScrollbar(v: Boolean) {
+        viewModelScope.launch { c.settings.set(Keys.FAST_SCROLLBAR, v) }
     }
 
     override fun onCleared() {

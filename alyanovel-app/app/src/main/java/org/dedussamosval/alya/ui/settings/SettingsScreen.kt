@@ -43,7 +43,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.launch
 import org.dedussamosval.alya.BuildConfig
 import org.dedussamosval.alya.ui.appViewModel
-import org.dedussamosval.alya.ui.components.Pill
 import org.dedussamosval.alya.ui.components.PillToggle
 import org.dedussamosval.alya.ui.components.SectionTitle
 import org.dedussamosval.alya.ui.components.SiteCard
@@ -161,10 +160,6 @@ fun SettingsScreen(snackbar: SnackbarHostState) {
         item {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Copyright © 2026 DedusSamosval", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Pill("Условия использования", onClick = { context.openUrl("$serverUrl/tos") })
-                    Pill("Конфиденциальность", onClick = { context.openUrl("$serverUrl/privacy") })
-                }
             }
         }
     }

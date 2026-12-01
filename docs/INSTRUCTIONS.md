@@ -194,7 +194,7 @@ Restart=always
 RestartSec=5
 
 # защита процесса
-NoNewPriviliges=true
+NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
@@ -212,9 +212,10 @@ MemoryDenyWriteExecute=false
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-SystenCallErrorNumber=EPERM
+SystemCallErrorNumber=EPERM
 CapabilityBoundingSet=
 AmbientCapabilities=
+PrivateTmp=true
 # если сервер не может что то читать/писать, править следующую строку (через пробел)
 ReadWritePaths=/opt/alyanovel/ 
 UMask=0027

@@ -206,13 +206,6 @@
     saveDraftSoon();
   });
 
-  function fileNameCompare(a, b) {
-    return a.name.localeCompare(b.name, undefined, {
-      numeric: true,
-      sensitivity: "base",
-    });
-  }
-
 let selectedImages = [];
 let imagesChanged = false;
 let draggedIndex = null;
@@ -298,6 +291,7 @@ function renderImagePreviews() {
 
 function moveImage(from, to) {
   if (
+    submitting ||
     from < 0 ||
     to < 0 ||
     from >= selectedImages.length ||
@@ -328,20 +322,10 @@ imageInput.addEventListener("change", () => {
     0
   );
   const totalMb = totalBytes / (1024 * 1024);
-  const limitBytes = 300 * 1024 * 1024;
 
   fileInfo.textContent =
     `${selectedImages.length} файлов · ${totalMb.toFixed(1)} МБ · ` +
     "перетащите миниатюры или используйте стрелки";
-
-  if (totalBytes > limitBytes) {
-    fileInfo.textContent += " — превышен лимит загрузки 300 МБ";
-    fileInfo.classList.add("file-error");
-    saveButton.disabled = true;
-  } else {
-    fileInfo.classList.remove("file-error");
-    saveButton.disabled = false;
-  }
 
   // Записываем в input начальный отсортированный порядок.
   syncInputFiles();
@@ -410,6 +394,7 @@ imageInput.addEventListener("change", () => {
   function restoreSaveButton() {
     submitting = false;
     saveButton.disabled = false;
+    imageInput.disabled = false;
     saveButton.textContent = saveLabel();
     progressWrap.hidden = true;
     progressBar.value = 0;
@@ -500,15 +485,110 @@ imageInput.addEventListener("change", () => {
     })
   );
 
-  form.addEventListener("submit", (event) => {
+  function sendUpload(method, url, data, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(method, url);
+      xhr.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable) onProgress(event.loaded / event.total);
+      });
+
+      xhr.addEventListener("load", () => {
+        const responseUrl = new URL(xhr.responseURL || location.href);
+        const isJson = (xhr.getResponseHeader("Content-Type") || "").includes("application/json");
+        let body = null;
+        if (isJson) {
+          try {
+            body = JSON.parse(xhr.responseText);
+          } catch {
+            // Прокси может заменить тело ошибки.
+          }
+        }
+
+        if (responseUrl.pathname === "/admin/login") {
+          reject(new Error("Сессия истекла. Войдите в админку в другой вкладке и повторите загрузку."));
+        } else if (xhr.status >= 200 && xhr.status < 300) {
+          resolve({ responseUrl, body });
+        } else if (typeof body?.detail === "string") {
+          reject(new Error(body.detail));
+        } else if (xhr.status === 413) {
+          reject(new Error("Запрос превышает лимит размера сервера или Cloudflare."));
+        } else if (xhr.status === 429) {
+          reject(new Error("Слишком много запросов. Повторите загрузку позже."));
+        } else {
+          reject(new Error(`Не удалось сохранить главу (HTTP ${xhr.status}).`));
+        }
+      });
+
+      xhr.addEventListener("error", () => reject(new Error("Ошибка сети. Черновик сохранён.")));
+      xhr.addEventListener("abort", () => reject(new Error("Загрузка отменена.")));
+      xhr.send(data);
+    });
+  }
+
+  function showProgress(fraction, page, count) {
+    const percent = Math.floor(fraction * 100);
+    progressBar.value = percent;
+    progressLabel.textContent = page
+      ? `Страница ${page} из ${count} · ${percent}%`
+      : `Загружено ${percent}%`;
+  }
+
+  async function uploadManga(data, pages) {
+    const uploadId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const totalBytes = pages.reduce((total, file) => total + file.size, 0);
+    let uploadedBytes = 0;
+
+    // Последняя страница отправляется вместе с формой главы.
+    data.delete("text");
+    data.set("upload_id", uploadId);
+    data.set("page_count", String(pages.length));
+
+    for (const [index, file] of pages.entries()) {
+      const page = index + 1;
+      const isLast = page === pages.length;
+      const pageData = isLast ? data : new FormData();
+      pageData.append(isLast ? "images" : "image", file);
+      const url = isLast ? form.action : new URL(`manga-uploads/${uploadId}/${page}`, form.action);
+      const progress = (fraction) => {
+        const overall = totalBytes ? (uploadedBytes + file.size * fraction) / totalBytes : 0;
+        showProgress(overall, page, pages.length);
+        if (isLast && fraction === 1) progressLabel.textContent = "Собираю файл манги…";
+      };
+
+      progress(0);
+      let result;
+      try {
+        result = await sendUpload(isLast ? "POST" : "PUT", url, pageData, progress);
+      } catch (error) {
+        throw new Error(`Страница ${page} из ${pages.length}. ${error.message}`);
+      }
+      uploadedBytes += file.size;
+      if (isLast) {
+        if (!result.body?.redirect) throw new Error("Сервер не подтвердил сохранение манги.");
+        return new URL(result.body.redirect, location.href);
+      }
+    }
+  }
+
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (submitting) return;
 
+    const isManga = selectedVolume()?.dataset.kind === "manga";
+    const pages = isManga ? [...selectedImages] : [];
+    if (isManga && pages.length === 0) {
+      toast("Выберите изображения для манги.");
+      return;
+    }
+
     submitting = true;
     clearTimeout(draftTimer);
-    if (currentDraftKey) {
+    const draftKey = currentDraftKey;
+    if (draftKey) {
       try {
-        localStorage.setItem(currentDraftKey, textArea.value);
+        localStorage.setItem(draftKey, textArea.value);
       } catch {
         // Загрузка должна работать и при отключённом localStorage.
       }
@@ -519,58 +599,32 @@ imageInput.addEventListener("change", () => {
     progressWrap.hidden = false;
     progressLabel.textContent = "Подготовка загрузки…";
 
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", form.action);
-    xhr.responseType = "document";
-
-    xhr.upload.addEventListener("progress", (progressEvent) => {
-      if (!progressEvent.lengthComputable) {
-        progressLabel.textContent = "Загрузка данных…";
-        return;
-      }
-
-      const percent = Math.round(
-        (progressEvent.loaded / progressEvent.total) * 100
-      );
-      progressBar.value = percent;
-      progressLabel.textContent = `Загружено ${percent}%`;
-    });
-
-    xhr.addEventListener("load", () => {
-      const responseUrl = new URL(xhr.responseURL || location.href);
+    // Не отключаем поля до создания FormData — их значения нужны серверу.
+    const data = new FormData(form);
+    data.delete(imageInput.name || "images");
+    imageInput.disabled = true;
+    try {
+      const responseUrl = isManga
+        ? await uploadManga(data, pages)
+        : (await sendUpload("POST", form.action, data, showProgress)).responseUrl;
       const message = responseUrl.searchParams.get("msg") || "";
 
-      if (xhr.status >= 200 && xhr.status < 400) {
-        if (message.includes("Глава сохранена")) {
-          imagesChanged = false;
-          if (currentDraftKey) {
-            try {
-              localStorage.removeItem(currentDraftKey);
-            } catch {
-              // Черновик не должен мешать переходу после успешной загрузки.
-            }
+      if (message.includes("Глава сохранена")) {
+        imagesChanged = false;
+        if (draftKey) {
+          try {
+            localStorage.removeItem(draftKey);
+          } catch {
+            // Черновик не должен мешать переходу после успешной загрузки.
           }
         }
-
-        location.assign(responseUrl.href);
-        return;
       }
 
+      location.assign(responseUrl.href);
+    } catch (error) {
       restoreSaveButton();
-      toast("Не удалось сохранить главу. Проверьте данные и попробуйте ещё раз.");
-    });
-
-    xhr.addEventListener("error", () => {
-      restoreSaveButton();
-      toast("Ошибка сети при сохранении главы. Черновик сохранён.");
-    });
-
-    xhr.addEventListener("abort", () => {
-      restoreSaveButton();
-      toast("Загрузка отменена.");
-    });
-
-    xhr.send(new FormData(form));
+      toast(error.message);
+    }
   });
 
   document.addEventListener("keydown", (event) => {

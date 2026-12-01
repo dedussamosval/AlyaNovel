@@ -331,3 +331,21 @@
     justify-content: flex-start;
   }
 }
+
+@media (max-width: 560px) {
+  .admin-top {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .admin-top .admin-actions {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .admin-top .admin-settings-link,
+  .admin-top .admin-actions button {
+    margin-top: 0;
+  }
+}

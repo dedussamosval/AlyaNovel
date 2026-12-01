@@ -9,6 +9,7 @@
 import os
 import time
 from collections import defaultdict, deque
+from threading import Lock
 from urllib.parse import urlparse
 from dotenv import load_dotenv
 
@@ -25,6 +26,7 @@ MAX_UPLOAD_BYTES = int(float(os.environ.get("MAX_UPLOAD_MB", "300")) * 1024 * 10
 RULES = [
     ("POST", "/admin/login", 20, 300),
     ("POST", "/admin/settings", 10, 30),
+    ("PUT", "/admin/manga-uploads/", 600, 60),
     ("GET", "/api/chapters/", 60, 60),
     ("*", "/api/", 300, 60),
     ("*", "/static/", None, 0),
@@ -50,6 +52,7 @@ class RateLimiter:
 
     def __init__(self):
         self._hits: dict[str, deque] = defaultdict(deque)
+        self._lock = Lock()
         self._last_sweep = time.monotonic()
 
     def _prune(self, key: str, window: int, now: float) -> deque:
@@ -60,23 +63,27 @@ class RateLimiter:
 
     def check(self, key: str, limit: int, window: int) -> int:
         """0 — можно (событие засчитано); иначе — через сколько секунд повторить."""
-        now = time.monotonic()
-        q = self._prune(key, window, now)
-        if len(q) >= limit:
-            return max(1, int(q[0] + window - now) + 1)
-        q.append(now)
-        self._sweep(now)
-        return 0
+        with self._lock:
+            now = time.monotonic()
+            q = self._prune(key, window, now)
+            if len(q) >= limit:
+                return max(1, int(q[0] + window - now) + 1)
+            q.append(now)
+            self._sweep(now)
+            return 0
 
     # учёт неудач (вход в админку): считаем отдельно от обычных лимитов
     def failures(self, key: str, window: int) -> int:
-        return len(self._prune(key, window, time.monotonic()))
+        with self._lock:
+            return len(self._prune(key, window, time.monotonic()))
 
     def fail(self, key: str) -> None:
-        self._hits[key].append(time.monotonic())
+        with self._lock:
+            self._hits[key].append(time.monotonic())
 
     def reset(self, key: str) -> None:
-        self._hits.pop(key, None)
+        with self._lock:
+            self._hits.pop(key, None)
 
     def _sweep(self, now: float) -> None:
         """Раз в минуту выбрасываем давно молчащие ключи, чтобы память не росла."""
@@ -88,6 +95,16 @@ class RateLimiter:
 
 
 limiter = RateLimiter()
+admin_login_limiter = RateLimiter()
+
+
+def check_admin_login(ip: str) -> int:
+    # Резервируем попытку до проверки пароля, в том числе при параллельных запросах.
+    return admin_login_limiter.check(ip, 5, 300) if ENABLED else 0
+
+
+def reset_admin_login(ip: str) -> None:
+    admin_login_limiter.reset(ip)
 
 
 def client_ip(request: Request) -> str:
